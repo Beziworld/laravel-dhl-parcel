@@ -51,4 +51,51 @@ return [
         'contact_email' => env('DHL_PARCEL_SHIPPER_EMAIL'),
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Retries and logging
+    |--------------------------------------------------------------------------
+    |
+    | Connection errors, HTTP 429 and 5xx responses of read-only operations
+    | (labels, track and trace, postal code services, service points, prices)
+    | are retried with an exponential delay (attempts is the total number of
+    | tries, 1 disables retrying). SOAP faults are answers of the service and
+    | are not repeated. createShipments, bookCourier, cancelCourierBooking and
+    | deleteShipments are never retried, because DHL24 offers no idempotency
+    | key for them.
+    |
+    | Set a log channel to record the method, URL, status and duration of
+    | every request. Bodies, headers and credentials are never logged.
+    |
+    */
+
+    'retry' => [
+        'attempts' => (int) env('DHL_PARCEL_RETRY_ATTEMPTS', 3),
+        'sleep' => (int) env('DHL_PARCEL_RETRY_SLEEP', 200),
+    ],
+
+    'log' => [
+        'channel' => env('DHL_PARCEL_LOG_CHANNEL'),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Status tracking
+    |--------------------------------------------------------------------------
+    |
+    | The "dhl-parcel:track" command dispatches ShipmentStatusChanged when the
+    | latest track and trace event of a shipment changes. Without arguments it
+    | tracks the shipment numbers returned by the resolver: an invokable
+    | class, resolved from the container, returning an iterable of numbers
+    | (e.g. of undelivered orders). The last seen status is kept in the cache
+    | store for "ttl" seconds.
+    |
+    */
+
+    'tracking' => [
+        'resolver' => null,
+        'cache_store' => env('DHL_PARCEL_TRACKING_CACHE_STORE'),
+        'ttl' => (int) env('DHL_PARCEL_TRACKING_TTL', 60 * 60 * 24 * 30),
+    ],
+
 ];

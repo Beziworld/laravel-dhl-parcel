@@ -6,6 +6,7 @@ namespace Beziworld\DhlParcel;
 
 use Beziworld\DhlParcel\Data\Address;
 use Beziworld\DhlParcel\Exceptions\InvalidConfiguration;
+use Beziworld\DhlParcel\Support\RetryPolicy;
 
 /**
  * Validated, immutable view of the "dhl-parcel" configuration file.
@@ -25,6 +26,9 @@ final readonly class DhlParcelConfig
         public int $timeout = 30,
         public string $labelType = 'BLP',
         public ?Address $shipper = null,
+        public int $retryAttempts = 3,
+        public int $retrySleep = 200,
+        public ?string $logChannel = null,
     ) {}
 
     /**
@@ -57,6 +61,9 @@ final readonly class DhlParcelConfig
                     contactEmail: $string($shipper, 'contact_email'),
                 )
                 : null,
+            retryAttempts: self::positiveInt(data_get($config, 'retry.attempts'), 3),
+            retrySleep: self::positiveInt(data_get($config, 'retry.sleep'), 200),
+            logChannel: is_string($channel = data_get($config, 'log.channel')) && trim($channel) !== '' ? trim($channel) : null,
         );
     }
 
@@ -68,5 +75,15 @@ final readonly class DhlParcelConfig
     public function endpoint(): string
     {
         return $this->namespace();
+    }
+
+    public function retryPolicy(): RetryPolicy
+    {
+        return new RetryPolicy($this->retryAttempts, $this->retrySleep);
+    }
+
+    private static function positiveInt(mixed $value, int $default): int
+    {
+        return is_numeric($value) && (int) $value >= 1 ? (int) $value : $default;
     }
 }

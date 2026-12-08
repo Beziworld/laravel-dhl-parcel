@@ -83,6 +83,76 @@ DhlParcel::deleteShipments([$created->shipmentId]);         // ['9000...' => ['r
 DhlParcel::call('getVersion');   // any operation
 ```
 
+## Status tracking
+
+DHL24 has no status webhook, so `dhl-parcel:track` polls track and trace and dispatches `ShipmentStatusChanged`
+whenever the latest event of a shipment has a new status code (the first check of a shipment dispatches too). The last
+seen status is kept in the cache (`DHL_PARCEL_TRACKING_CACHE_STORE`, `DHL_PARCEL_TRACKING_TTL` seconds, 30 days by
+default). An error for one shipment is reported and the others are still checked; the command then exits with a
+failure code.
+
+```bash
+php artisan dhl-parcel:track 90000000001 90000000002
+```
+
+Without arguments the command tracks the numbers returned by a resolver configured in `dhl-parcel.tracking.resolver`
+(an invokable class resolved from the container):
+
+```php
+// config/dhl-parcel.php: 'tracking' => ['resolver' => App\Shipping\UndeliveredDhlShipments::class, ...],
+final class UndeliveredDhlShipments
+{
+    public function __invoke(): iterable
+    {
+        return Order::query()->whereNotNull('dhl_shipment_id')->whereNull('delivered_at')
+            ->where('shipped_at', '>=', now()->subDays(30))->pluck('dhl_shipment_id');
+    }
+}
+
+// routes/console.php
+Schedule::command('dhl-parcel:track')->everyThirtyMinutes()->withoutOverlapping();
+
+// a listener
+Event::listen(function (Beziworld\DhlParcel\Events\ShipmentStatusChanged $event) {
+    if ($event->isDelivered()) {   // status DOR
+        Order::where('dhl_shipment_id', $event->trackingNumber)->update(['delivered_at' => $event->event->occurredAt]);
+    }
+});
+```
+
+## Testing your application
+
+`DhlParcel::fake()` answers WebAPI2 calls with canned SOAP envelopes chosen by operation, so the real client and data
+objects run in your tests without network access. Assertions see only requests sent to DHL24.
+
+```php
+use Beziworld\DhlParcel\Facades\DhlParcel;
+
+DhlParcel::fake();   // shipment 90000000001, PDF label, delivered tracking, courier booking ORD-1
+DhlParcel::fake(['getTrackAndTraceInfo' => '<ns1:getTrackAndTraceInfoResponse>...</ns1:getTrackAndTraceInfoResponse>']);
+
+$this->post('/orders/1001/ship');
+
+DhlParcel::assertShipmentCreated(fn (string $soapBody) => str_contains($soapBody, 'ORDER-1001'));
+DhlParcel::assertLabelRequested('90000000001');
+DhlParcel::assertPickupOrdered();
+DhlParcel::assertSentCount(3);
+DhlParcel::assertNothingSent();
+```
+
+## Reliability and diagnostics
+
+- **Retries:** connection errors, HTTP 429 and 5xx responses of read-only operations (labels, track and trace, postal
+  code services, service points, prices) are retried with an exponential delay (`DHL_PARCEL_RETRY_ATTEMPTS=3`,
+  `DHL_PARCEL_RETRY_SLEEP=200` ms, `1` disables it). SOAP faults are answers, not transient failures, and are not
+  repeated. `createShipments`, `bookCourier`, `cancelCourierBooking` and `deleteShipments` are never retried.
+- **Logging:** set `DHL_PARCEL_LOG_CHANNEL` to a log channel to record the method, URL, status and duration of every
+  request. SOAP bodies (which carry the credentials), headers and responses are never logged.
+- **Health check:** `php artisan dhl-parcel:ping` verifies the credentials with a read-only lookup of the services
+  available for the sender postal code.
+- **About:** `php artisan about` shows the environment, whether credentials are set, the tracking resolver and the log
+  channel.
+
 ## Errors
 
 DHL reports errors as SOAP faults with a readable message, thrown as `ApiException` (`operation()`, `faultCode()`,

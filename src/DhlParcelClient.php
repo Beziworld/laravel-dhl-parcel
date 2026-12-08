@@ -13,26 +13,47 @@ use Beziworld\DhlParcel\Data\Tracking;
 use Beziworld\DhlParcel\Data\TrackingEvent;
 use Beziworld\DhlParcel\Exceptions\ApiException;
 use Beziworld\DhlParcel\Exceptions\InvalidConfiguration;
+use Beziworld\DhlParcel\Support\HttpLogger;
 use Beziworld\DhlParcel\Support\Soap;
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory as HttpFactory;
+use Psr\Log\LoggerInterface;
 
 /**
  * DHL Parcel Polska DHL24 WebAPI2 client (SOAP, document/literal).
  *
  * Batch operations are limited by DHL to three items per call; the client
- * splits larger batches transparently. Calls are never retried
- * automatically, because createShipments is not idempotent.
+ * splits larger batches transparently. Only the read-only operations listed
+ * in RETRYABLE_OPERATIONS are retried after transient failures; operations
+ * that create, book, cancel or delete something (createShipments,
+ * bookCourier, ...) have no idempotency key and are sent exactly once.
  */
 final class DhlParcelClient
 {
     public const int BATCH_LIMIT = 3;
 
+    /**
+     * Read-only operations that are safe to repeat after a connection error, HTTP 429 or a 5xx response.
+     */
+    public const array RETRYABLE_OPERATIONS = [
+        'getVersion',
+        'getLabels',
+        'getTrackAndTraceInfo',
+        'getPostalCodeServices',
+        'getNearestServicepoints',
+        'getPrice',
+        'getMyShipments',
+        'getMyShipmentsCount',
+        'getPnp',
+        'getShipmentScan',
+    ];
+
     public function __construct(
         private readonly HttpFactory $http,
         private readonly DhlParcelConfig $config,
+        private readonly ?LoggerInterface $logger = null,
     ) {}
 
     public function config(): DhlParcelConfig
@@ -226,12 +247,21 @@ final class DhlParcelClient
             'authData' => ['username' => $this->config->username, 'password' => $this->config->password],
         ] + $parameters);
 
+        $request = $this->http->createPendingRequest()
+            ->timeout($this->config->timeout)
+            ->withHeaders(['SOAPAction' => '"' . $this->config->namespace() . '#' . $operation . '"'])
+            ->withBody($envelope, 'text/xml; charset=utf-8');
+
+        if ($this->logger !== null) {
+            $request->withMiddleware(HttpLogger::middleware($this->logger, 'DHL24'));
+        }
+
+        if (in_array($operation, self::RETRYABLE_OPERATIONS, true)) {
+            $request = $this->config->retryPolicy()->apply($request);
+        }
+
         try {
-            $response = $this->http->createPendingRequest()
-                ->timeout($this->config->timeout)
-                ->withHeaders(['SOAPAction' => '"' . $this->config->namespace() . '#' . $operation . '"'])
-                ->withBody($envelope, 'text/xml; charset=utf-8')
-                ->post($this->config->endpoint());
+            $response = $request->post($this->config->endpoint());
         } catch (ConnectionException $exception) {
             throw ApiException::transport($operation, $exception);
         }

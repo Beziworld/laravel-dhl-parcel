@@ -9,4 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `DhlParcel::fake()` with `assertSent()`, `assertNotSent()`, `assertSentCount()`, `assertNothingSent()`,
+  `assertShipmentCreated()`, `assertLabelRequested()` and `assertPickupOrdered()` for application tests.
+- Retries of connection errors, HTTP 429 and 5xx responses of read-only operations with an exponential delay
+  (`dhl-parcel.retry`); creating shipments and booking or cancelling couriers are never retried.
+- Optional request logging to a log channel without bodies or credentials (`dhl-parcel.log.channel`).
+- `dhl-parcel:ping` command and a DHL Parcel section in `php artisan about`.
+- `dhl-parcel:track` command and `ShipmentStatusChanged` event for status tracking by polling, with an optional
+  resolver of shipment numbers (`dhl-parcel.tracking.resolver`).
+
+## [1.0.0] - 2026-11-04
+
+### Added
+
 - Initial release.

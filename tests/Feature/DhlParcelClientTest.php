@@ -214,6 +214,8 @@ it('prices a shipment', function (): void {
 });
 
 it('turns SOAP faults, HTTP errors and connection failures into exceptions', function (): void {
+    config()->set('dhl-parcel.retry.attempts', 1);
+
     Http::fake([TestCase::ENDPOINT => Http::sequence()
         ->push(TestCase::soap('<SOAP-ENV:Fault><faultcode>100</faultcode><faultstring>Nieprawidłowy kod pocztowy odbiorcy</faultstring></SOAP-ENV:Fault>'), 500)
         ->push('Bad gateway', 502)

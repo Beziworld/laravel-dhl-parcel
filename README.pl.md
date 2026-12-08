@@ -83,6 +83,65 @@ DhlParcel::deleteShipments([$created->shipmentId]);         // ['9000...' => ['r
 DhlParcel::call('getVersion');   // dowolna operacja
 ```
 
+## Śledzenie statusów
+
+DHL24 nie wysyła webhooków ze statusami, więc `dhl-parcel:track` odpytuje track and trace i wysyła event
+`ShipmentStatusChanged`, gdy ostatnie zdarzenie przesyłki ma nowy kod statusu (pierwsze sprawdzenie numeru też wysyła
+event). Ostatnio widziany status jest trzymany w cache (`DHL_PARCEL_TRACKING_CACHE_STORE`, `DHL_PARCEL_TRACKING_TTL`
+w sekundach, domyślnie 30 dni). Błąd jednego numeru jest raportowany, a pozostałe są sprawdzane dalej; komenda kończy
+się wtedy kodem błędu.
+
+```bash
+php artisan dhl-parcel:track 90000000001 90000000002
+```
+
+Bez argumentów komenda śledzi numery zwrócone przez resolver ustawiony w `dhl-parcel.tracking.resolver` (klasa
+wywoływalna rozwiązywana z kontenera):
+
+```php
+// config/dhl-parcel.php: 'tracking' => ['resolver' => App\Shipping\UndeliveredDhlShipments::class, ...],
+final class UndeliveredDhlShipments
+{
+    public function __invoke(): iterable
+    {
+        return Order::query()->whereNotNull('dhl_shipment_id')->whereNull('delivered_at')
+            ->where('shipped_at', '>=', now()->subDays(30))->pluck('dhl_shipment_id');
+    }
+}
+
+// routes/console.php
+Schedule::command('dhl-parcel:track')->everyThirtyMinutes()->withoutOverlapping();
+```
+
+## Testy w aplikacji
+
+`DhlParcel::fake()` odpowiada na wywołania WebAPI2 przygotowanymi kopertami SOAP dobranymi według operacji, więc
+w testach działa prawdziwy klient i obiekty danych, bez połączenia z siecią. Asercje widzą tylko zapytania do DHL24.
+
+```php
+use Beziworld\DhlParcel\Facades\DhlParcel;
+
+DhlParcel::fake();   // przesyłka 90000000001, etykieta PDF, doręczenie, zamówienie kuriera ORD-1
+DhlParcel::fake(['getTrackAndTraceInfo' => '<ns1:getTrackAndTraceInfoResponse>...</ns1:getTrackAndTraceInfoResponse>']);
+
+DhlParcel::assertShipmentCreated(fn (string $soapBody) => str_contains($soapBody, 'ORDER-1001'));
+DhlParcel::assertLabelRequested('90000000001');
+DhlParcel::assertPickupOrdered();
+DhlParcel::assertNothingSent();
+```
+
+## Niezawodność i diagnostyka
+
+- **Ponawianie:** błędy połączenia, HTTP 429 i 5xx operacji tylko do odczytu (etykiety, śledzenie, usługi dla kodu
+  pocztowego, punkty, ceny) są ponawiane z rosnącym opóźnieniem (`DHL_PARCEL_RETRY_ATTEMPTS=3`,
+  `DHL_PARCEL_RETRY_SLEEP=200` ms, `1` wyłącza). Błędy SOAP (Fault) są odpowiedzią usługi i nie są ponawiane.
+  `createShipments`, `bookCourier`, `cancelCourierBooking` i `deleteShipments` nigdy nie są ponawiane.
+- **Logi:** `DHL_PARCEL_LOG_CHANNEL` wskazuje kanał logów, do którego trafia metoda, URL, status i czas każdego
+  zapytania. Treść SOAP (z danymi dostępowymi), nagłówki i odpowiedzi nigdy nie są logowane.
+- **Sprawdzenie połączenia:** `php artisan dhl-parcel:ping` weryfikuje dane dostępowe zapytaniem o usługi dla kodu
+  pocztowego nadawcy, tylko do odczytu.
+- **About:** `php artisan about` pokazuje środowisko, obecność danych dostępowych, resolver śledzenia i kanał logów.
+
 ## Błędy
 
 DHL zgłasza błędy jako SOAP fault z czytelnym komunikatem, rzucany jako `ApiException` (`operation()`, `faultCode()`,
